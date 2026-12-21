@@ -62,6 +62,7 @@ code{background:#12141c;padding:2px 6px;border-radius:6px;overflow-wrap:anywhere
 
   <div class="grid" id="clips"></div>
   <p class="row" style="margin-top:12px"><button id="stop">Stop</button><span class="dim" id="now"></span></p>
+  <p class="dim">Between clips Spotify plays silence, so your phone stays connected. Tap Stop when you finish.</p>
 
   <section>
     <h2>What's the link?</h2>
@@ -142,6 +143,28 @@ async function trackUri(i) {
   return best.uri;
 }
 
+// After a clip, play a silent track on repeat instead of pausing. iOS suspends a paused Spotify app,
+// which drops the iPhone from the device list; a silent track keeps it awake and hides the clip's title.
+async function silenceUri() {
+  const cached = ls.get('ntl.silence');
+  if (cached) return cached;
+  const find = async (q, ok) => ((await spotify('GET', `/search?type=track&limit=10&q=${encodeURIComponent(q)}`))?.tracks?.items || []).find(ok);
+  const t = await find('track:4\'33 artist:John Cage', (t) => t.artists.some((a) => norm(a.name) === 'john cage') && /4\D{0,3}33/.test(t.name))
+    || await find('silence', (t) => /^(\d+\s*(minutes?|hours?)\s*of\s*)?(pure\s*|total\s*|complete\s*)?silence$/i.test(t.name.trim()) && t.duration_ms >= 60000);
+  if (!t) return null;
+  ls.set('ntl.silence', t.uri);
+  return t.uri;
+}
+async function rest(deviceId) {
+  const dev = `?device_id=${encodeURIComponent(deviceId)}`;
+  try {
+    const uri = await silenceUri();
+    if (!uri) throw new Error('no silent track');
+    await spotify('PUT', `/me/player/play${dev}`, { uris: [uri] });
+    await spotify('PUT', `/me/player/repeat?state=track&device_id=${encodeURIComponent(deviceId)}`).catch(() => {});
+  } catch { await spotify('PUT', `/me/player/pause${dev}`).catch(() => {}); }
+}
+
 async function loadDevices() {
   fail();
   try {
@@ -170,7 +193,7 @@ async function play(i, offset) {
   try {
     const uri = await trackUri(i);
     await spotify('PUT', `/me/player/play?device_id=${encodeURIComponent(deviceId)}`, { uris: [uri], position_ms: Math.round((ROUND.clips[i].start + offset) * 1000) });
-    pauseTimer = setTimeout(() => spotify('PUT', `/me/player/pause?device_id=${encodeURIComponent(deviceId)}`).catch(() => {}), secs * 1000);
+    pauseTimer = setTimeout(() => rest(deviceId), secs * 1000);
     heard[i] = Math.max(heard[i] || 0, offset + secs);
     drawClips();
     const el = document.querySelector(`.clip[data-i="${i}"]`), bar = el.querySelector('.bar');
