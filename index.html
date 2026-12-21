@@ -41,7 +41,7 @@ code{background:#12141c;padding:2px 6px;border-radius:6px;overflow-wrap:anywhere
 <body>
 <main>
 <h1>Name that link</h1>
-<p class="dim">Four clips. Name each song if you can, then say what connects them: it hides in the artists or the titles.</p>
+<p class="dim">Round <span id="rid"></span>. Four clips. Name each song if you can, then say what connects them: it hides in the artists or the titles.</p>
 <p id="err" role="alert"></p>
 
 <section id="setup" hidden>
@@ -63,9 +63,8 @@ code{background:#12141c;padding:2px 6px;border-radius:6px;overflow-wrap:anywhere
 
   <section>
     <h2>What's the link?</h2>
-    <form id="guessForm" class="row"><input id="guess" placeholder="Your guess" autocomplete="off"><button class="hot">Check</button></form>
-    <p id="verdict" aria-live="polite"></p>
-    <button id="reveal">Reveal answer</button>
+    <p class="dim">Say it out loud, then reveal. Honour system.</p>
+    <button id="reveal" class="hot">Reveal the answer</button>
   </section>
   <section class="reveal" id="answer" hidden></section>
   <p><button id="signout" class="more" style="width:auto">Sign out of Spotify</button></p>
@@ -81,9 +80,9 @@ const ACCOUNTS = ls.get('ntl.accounts') || 'https://accounts.spotify.com';
 const SCOPES = 'user-read-playback-state user-modify-playback-state';
 const REDIRECT = location.origin + location.pathname;
 // The round is scrambled so a glance at the source doesn't give it away.
-const ROUND = (() => { const b = atob('FVYFClZWTBlcX1ZATAcJDRsCCgdOVEVZQlYABxoHTE5OLBUCCgdMABUBCxBMDxIYCwZMHhgNDREfTFhODxcPCwQYTE43TAQADxcJTFhODR0YF1ZATBcFGh0JHVZATAADGRpOQlYPAQECGgZOQlYPARoYBxoJAABOQlYLCxsLHBUcBlZATBgDDRUYBxsCTFhOABUBCxBMDxIYCwZMGRwJHBFOM1hODRgFHgdOVC8XTAAFGhgJTE5OOhUHC1QhF1QuHBENGhxMLwMNF1ZATBUeGh0fGlZWTDYJHBgFAFZATAcYDwYYTE5ZWwlAFVYYBwAAC1ZWTDkDHBFMOhwNAFQNTjIJCxgFABNOQlYNHAAFHQBOVFYuAQcYARpOQlYfGhUeGlZWWEwRQg9OGh0YAhFOVFYlCFQ1AQFMIhENGBFMIxFMIBsbTFhODwYYBwcYTE5OLRwFDRULAVZATAcYDwYYTE5UE1gXTAAFGhgJTE5OOhwJTjIFABUATjcDGxoYChsbAFZATBUeGh0fGlZWTDEZHBscC1ZATAcYDwYYTE5cEykR'), k = 'ntl', u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i) ^ k.charCodeAt(i % 3); return JSON.parse(new TextDecoder().decode(u)); })();
+const ROUND = (() => { const b = atob('FVYFClZWTBlcXFZATAcJDRsCCgdOVEVZQlYABxoHTE5OL1QPARgDGwZMBxpMGhwJThYNABBLHVQCDxkJTFhODRgFHgdOVC8XTAAFGhgJTE5OPQANHAdOQlYNHAAFHQBOVFY/BxkcAg1MPBEITFhOHQANHABOVEFcE1gXTAAFGhgJTE5OLBUfBREYTjcNHRFOQlYNHAAFHQBOVFYrHBEJAFQoDw1OQlYfGhUeGlZWWwlAFVYYBwAAC1ZWTDUCAQAECwZMLAYFDR9MBxpMGhwJTiMNAhhATiQYQFReTFhODwYYBwcYTE5OPh0CBVQqAhsVClZATAcYDwYYTE5eWwlAFVYYBwAAC1ZWTCcBAR8JThsCTgAEC1Q7DwAJHFZATBUeGh0fGlZWTDAJCwRMPgEeHhgJTFhOHQANHABOVEQRMwk='), k = 'ntl', u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i) ^ k.charCodeAt(i % 3); return JSON.parse(new TextDecoder().decode(u)); })();
 const heard = [];
-let timer, pauseTimer, revealArmed = false;
+let timer, pauseTimer;
 
 class UserError extends Error {}
 function fail(e) { $('err').textContent = e ? (e instanceof UserError ? e.message : `Something went wrong: ${e.message}`) : ''; }
@@ -194,19 +193,7 @@ $('stop').addEventListener('click', async () => {
   try { await spotify('PUT', `/me/player/pause${$('device').value ? `?device_id=${encodeURIComponent($('device').value)}` : ''}`); } catch (e) { fail(e); }
 });
 $('refresh').addEventListener('click', loadDevices);
-$('guessForm').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const g = ` ${norm($('guess').value)} `;
-  if (g.trim().length < 3) return;
-  const correct = ROUND.accept.some((a) => g.includes(norm(a)));
-  $('verdict').className = correct ? 'ok' : 'bad';
-  $('verdict').textContent = correct ? 'Yes! That is the link.' : 'Not that. Try again, or hear more.';
-  if (correct) showAnswer();
-});
-$('reveal').addEventListener('click', () => {
-  if (!revealArmed) { revealArmed = true; $('reveal').textContent = 'Sure? Tap again to reveal'; return; }
-  showAnswer();
-});
+$('reveal').addEventListener('click', showAnswer);
 function showAnswer() {
   $('answer').innerHTML = `<h2>${esc(ROUND.link)}</h2><ol>${ROUND.clips.map((c) => `<li>${esc(c.title)}, ${esc(c.artist)}</li>`).join('')}</ol>`;
   $('answer').hidden = false; $('reveal').hidden = true;
@@ -239,6 +226,7 @@ async function boot() {
   drawClips();
   loadDevices();
 }
+$('rid').textContent = ROUND.id.replace(/^m0*/, '');
 boot();
 }
 </script>
