@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<title>Name that link</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#12141c;--panel:#1d2130;--ink:#f3f1ea;--dim:#a7abbd;--hot:#ff6b4a;--ok:#5fd39a;--bad:#ff8a8a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:640px;margin:0 auto;padding:20px 16px 48px}
+h1{font:700 34px/1.05 Outfit,system-ui,sans-serif;margin:8px 0 4px}
+h2{font:600 18px/1.2 Outfit,system-ui,sans-serif;margin:0 0 8px}
+p{margin:6px 0}.dim{color:var(--dim);font-size:14px}
+section{background:var(--panel);border-radius:16px;padding:16px;margin:16px 0}
+button,.btn{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:10px 16px;border-radius:12px;border:0;background:#2e3446;color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+button.hot,.btn.hot{background:var(--hot);color:#1a0f0b}
+button:focus-visible,input:focus-visible,select:focus-visible,.btn:focus-visible{outline:3px solid #ffd2c6;outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+input,select{font:16px Inter,system-ui,sans-serif;min-height:44px;padding:8px 12px;border-radius:12px;border:1px solid #3b4258;background:#12141c;color:var(--ink);width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>input,.row>select{flex:1 1 200px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.clip{position:relative;overflow:hidden;aspect-ratio:1.25;border-radius:18px;background:#272d40;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font:700 44px/1 Outfit,system-ui,sans-serif;padding:8px}
+.clip small{font:500 14px Inter,system-ui,sans-serif;color:var(--dim)}
+.clip .bar{position:absolute;left:0;bottom:0;height:6px;width:0;background:var(--hot)}
+.clip.playing{background:#3a2a2a}
+.clip.heard::after{content:"";position:absolute;top:12px;right:12px;width:10px;height:10px;border-radius:50%;background:var(--hot)}
+.tile{display:grid;gap:6px}.more{width:100%;min-height:40px;font-size:14px}
+#verdict{font-weight:600;min-height:1.5em}#verdict.ok{color:var(--ok)}#verdict.bad{color:var(--bad)}
+#err{color:var(--bad);font-weight:600}
+ol{padding-left:22px;margin:8px 0}li{margin:4px 0}
+code{background:#12141c;padding:2px 6px;border-radius:6px;overflow-wrap:anywhere}
+.reveal h2{color:var(--hot);font-size:24px}
+@media(prefers-reduced-motion:reduce){.clip .bar{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Name that link</h1>
+<p class="dim">Four clips. Name each song if you can, then say what connects them: it hides in the artists or the titles.</p>
+<p id="err" role="alert"></p>
+
+<section id="setup" hidden>
+  <h2>Connect Spotify</h2>
+  <p>Tap Connect Spotify and agree. The Client ID is filled in already.</p>
+  <form id="cfg" class="row"><input id="clientId" placeholder="Client ID" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="hot">Connect Spotify</button></form>
+  <p class="dim">The app's Redirect URI must be exactly <code id="redir"></code></p>
+</section>
+
+<div id="game" hidden>
+  <section>
+    <h2>Play on</h2>
+    <div class="row"><select id="device" aria-label="Spotify device"></select><button id="refresh">Refresh</button></div>
+    <p class="dim">No device listed? <a href="spotify:" style="color:var(--hot)">Open Spotify</a>, play any song for a second, pause, come back here and tap Refresh.</p>
+  </section>
+
+  <div class="grid" id="clips"></div>
+  <p class="row" style="margin-top:12px"><button id="stop">Stop</button><span class="dim" id="now"></span></p>
+
+  <section>
+    <h2>What's the link?</h2>
+    <form id="guessForm" class="row"><input id="guess" placeholder="Your guess" autocomplete="off"><button class="hot">Check</button></form>
+    <p id="verdict" aria-live="polite"></p>
+    <button id="reveal">Reveal answer</button>
+  </section>
+  <section class="reveal" id="answer" hidden></section>
+  <p><button id="signout" class="more" style="width:auto">Sign out of Spotify</button></p>
+</div>
+</main>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ls = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }, del(k) { try { localStorage.removeItem(k); } catch {} } };
+const API = ls.get('ntl.api') || 'https://api.spotify.com/v1';
+const ACCOUNTS = ls.get('ntl.accounts') || 'https://accounts.spotify.com';
+const SCOPES = 'user-read-playback-state user-modify-playback-state';
+const REDIRECT = location.origin + location.pathname;
+// The round is scrambled so a glance at the source doesn't give it away.
+const ROUND = (() => { const b = atob('FVYFClZWTBlcX1ZATAcJDRsCCgdOVEVZQlYABxoHTE5OLBUCCgdMABUBCxBMDxIYCwZMHhgNDREfTFhODxcPCwQYTE43TAQADxcJTFhODR0YF1ZATBcFGh0JHVZATAADGRpOQlYPAQECGgZOQlYPARoYBxoJAABOQlYLCxsLHBUcBlZATBgDDRUYBxsCTFhOABUBCxBMDxIYCwZMGRwJHBFOM1hODRgFHgdOVC8XTAAFGhgJTE5OOhUHC1QhF1QuHBENGhxMLwMNF1ZATBUeGh0fGlZWTDYJHBgFAFZATAcYDwYYTE5ZWwlAFVYYBwAAC1ZWTDkDHBFMOhwNAFQNTjIJCxgFABNOQlYNHAAFHQBOVFYuAQcYARpOQlYfGhUeGlZWWEwRQg9OGh0YAhFOVFYlCFQ1AQFMIhENGBFMIxFMIBsbTFhODwYYBwcYTE5OLRwFDRULAVZATAcYDwYYTE5UE1gXTAAFGhgJTE5OOhwJTjIFABUATjcDGxoYChsbAFZATBUeGh0fGlZWTDEZHBscC1ZATAcYDwYYTE5cEykR'), k = 'ntl', u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i) ^ k.charCodeAt(i % 3); return JSON.parse(new TextDecoder().decode(u)); })();
+const heard = [];
+let timer, pauseTimer, revealArmed = false;
+
+class UserError extends Error {}
+function fail(e) { $('err').textContent = e ? (e instanceof UserError ? e.message : `Something went wrong: ${e.message}`) : ''; }
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+async function login(clientId) {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  ls.set('ntl.pending', { verifier, state });
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  location.href = `${ACCOUNTS}/authorize?` + new URLSearchParams({ response_type: 'code', client_id: clientId, scope: SCOPES, redirect_uri: REDIRECT, state, code_challenge_method: 'S256', code_challenge: challenge });
+}
+
+async function tokenRequest(params) {
+  const auth = ls.get('ntl.auth') || {};
+  const r = await fetch(`${ACCOUNTS}/api/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: ls.get('ntl.clientId'), ...params }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { ls.del('ntl.auth'); throw new UserError(`Spotify sign-in failed (${j.error_description || j.error || r.status}). Connect again.`); }
+  ls.set('ntl.auth', { access: j.access_token, exp: Date.now() + (j.expires_in - 60) * 1000, refresh: j.refresh_token || auth.refresh });
+}
+
+async function spotify(method, path, body) {
+  let auth = ls.get('ntl.auth');
+  if (!auth?.refresh) throw new UserError('Not connected to Spotify.');
+  if (Date.now() > auth.exp) { await tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refresh }); auth = ls.get('ntl.auth'); }
+  const r = await fetch(API + path, { method, headers: { authorization: `Bearer ${auth.access}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 204 || r.status === 202) return null;
+  const text = await r.text();
+  let j = null; try { j = text ? JSON.parse(text) : null; } catch {}
+  if (r.ok) return j;
+  const msg = j?.error?.message || '', reason = j?.error?.reason || '';
+  if (r.status === 401) { ls.del('ntl.auth'); boot(); throw new UserError('Spotify signed you out. Connect again.'); }
+  if (r.status === 404 || reason === 'NO_ACTIVE_DEVICE') throw new UserError('Spotify can\'t reach that device. Open Spotify, play any song for a second, pause, come back and tap Refresh.');
+  if (reason === 'PREMIUM_REQUIRED') throw new UserError('Spotify says this account needs Premium for playback control.');
+  if (r.status === 403) throw new UserError(`Spotify refused (${msg || 'forbidden'}). Check your Spotify email is under User Management in the developer app.`);
+  if (r.status === 429) throw new UserError('Spotify asked us to slow down. Wait a few seconds and try again.');
+  throw new UserError(`Spotify error ${r.status}${msg ? `: ${msg}` : ''}`);
+}
+
+async function trackUri(i) {
+  const clip = ROUND.clips[i];
+  if (clip.uri) return clip.uri;
+  const cache = ls.get('ntl.tracks') || {};
+  const key = `${clip.artist}|${clip.title}`;
+  if (cache[key]) return cache[key];
+  const j = await spotify('GET', `/search?type=track&limit=10&q=${encodeURIComponent(`track:${clip.title} artist:${clip.artist}`)}`);
+  const want = norm(clip.artist), title = norm(clip.title);
+  const score = (t) => (t.artists.some((a) => norm(a.name) === want) ? 4 : 0) + (norm(t.name) === title ? 2 : norm(t.name).startsWith(title) ? 1 : 0) - (/live|remix|re-record|karaoke|instrumental/i.test(t.name) ? 3 : 0);
+  const best = (j?.tracks?.items || []).sort((a, b) => score(b) - score(a))[0];
+  if (!best || score(best) < 5) throw new UserError(`Couldn't find clip ${i + 1} on Spotify. Tell Claude its number.`);
+  cache[key] = best.uri; ls.set('ntl.tracks', cache);
+  return best.uri;
+}
+
+async function loadDevices() {
+  fail();
+  try {
+    const list = ((await spotify('GET', '/me/player/devices'))?.devices || []).filter((d) => d.id && !d.is_restricted);
+    const saved = ls.get('ntl.device');
+    $('device').innerHTML = list.length ? list.map((d) => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(String(d.type).toLowerCase())})${d.is_active ? ' · active' : ''}</option>`).join('')
+      : '<option value="">No devices yet</option>';
+    const pick = list.find((d) => d.id === saved) || list.find((d) => d.is_active) || list[0];
+    if (pick) $('device').value = pick.id;
+  } catch (e) { fail(e); }
+}
+
+function drawClips() {
+  $('clips').innerHTML = ROUND.clips.map((_, i) => `
+    <div class="tile"><button class="clip${heard[i] ? ' heard' : ''}" data-i="${i}" aria-label="Play clip ${i + 1}">${i + 1}<small>${heard[i] ? 'Play again' : 'Play'}</small><span class="bar"></span></button>
+      <button class="more" data-more="${i}" ${heard[i] ? '' : 'disabled'}>Hear more</button></div>`).join('');
+}
+
+async function play(i, offset) {
+  fail();
+  clearInterval(timer); clearTimeout(pauseTimer);
+  const deviceId = $('device').value;
+  if (!deviceId) return fail(new UserError('Choose a device first. Open Spotify, play any song for a second, pause, come back and tap Refresh.'));
+  ls.set('ntl.device', deviceId);
+  const secs = ROUND.seconds;
+  try {
+    const uri = await trackUri(i);
+    await spotify('PUT', `/me/player/play?device_id=${encodeURIComponent(deviceId)}`, { uris: [uri], position_ms: Math.round((ROUND.clips[i].start + offset) * 1000) });
+    pauseTimer = setTimeout(() => spotify('PUT', `/me/player/pause?device_id=${encodeURIComponent(deviceId)}`).catch(() => {}), secs * 1000);
+    heard[i] = Math.max(heard[i] || 0, offset + secs);
+    drawClips();
+    const el = document.querySelector(`.clip[data-i="${i}"]`), bar = el.querySelector('.bar');
+    el.classList.add('playing');
+    $('now').textContent = `Clip ${i + 1} playing`;
+    const t0 = Date.now();
+    timer = setInterval(() => {
+      const f = Math.min((Date.now() - t0) / (secs * 1000), 1);
+      bar.style.width = `${f * 100}%`;
+      if (f >= 1) { clearInterval(timer); el.classList.remove('playing'); $('now').textContent = ''; }
+    }, 100);
+  } catch (e) { fail(e); }
+}
+
+$('clips').addEventListener('click', (e) => {
+  const more = e.target.closest('[data-more]');
+  if (more) { const i = Number(more.dataset.more); return play(i, heard[i]); }
+  const c = e.target.closest('.clip');
+  if (c) play(Number(c.dataset.i), 0);
+});
+$('stop').addEventListener('click', async () => {
+  clearInterval(timer); clearTimeout(pauseTimer); $('now').textContent = '';
+  document.querySelectorAll('.clip').forEach((c) => c.classList.remove('playing'));
+  try { await spotify('PUT', `/me/player/pause${$('device').value ? `?device_id=${encodeURIComponent($('device').value)}` : ''}`); } catch (e) { fail(e); }
+});
+$('refresh').addEventListener('click', loadDevices);
+$('guessForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const g = ` ${norm($('guess').value)} `;
+  if (g.trim().length < 3) return;
+  const correct = ROUND.accept.some((a) => g.includes(norm(a)));
+  $('verdict').className = correct ? 'ok' : 'bad';
+  $('verdict').textContent = correct ? 'Yes! That is the link.' : 'Not that. Try again, or hear more.';
+  if (correct) showAnswer();
+});
+$('reveal').addEventListener('click', () => {
+  if (!revealArmed) { revealArmed = true; $('reveal').textContent = 'Sure? Tap again to reveal'; return; }
+  showAnswer();
+});
+function showAnswer() {
+  $('answer').innerHTML = `<h2>${esc(ROUND.link)}</h2><ol>${ROUND.clips.map((c) => `<li>${esc(c.title)}, ${esc(c.artist)}</li>`).join('')}</ol>`;
+  $('answer').hidden = false; $('reveal').hidden = true;
+}
+$('cfg').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const id = $('clientId').value.trim();
+  if (!/^[0-9a-f]{32}$/i.test(id)) return fail(new UserError('That doesn\'t look like a Client ID (32 letters and numbers).'));
+  ls.set('ntl.clientId', id);
+  login(id).catch(fail);
+});
+$('signout').addEventListener('click', () => { ls.del('ntl.auth'); boot(); });
+
+async function boot() {
+  $('redir').textContent = REDIRECT;
+  $('clientId').value = ls.get('ntl.clientId') || '564da9cf97944f5b9223c43bfbb151b5';
+  const q = new URLSearchParams(location.search);
+  if (q.has('code') || q.has('error')) {
+    history.replaceState(null, '', location.pathname);
+    const pending = ls.get('ntl.pending'); ls.del('ntl.pending');
+    try {
+      if (q.get('error')) throw new UserError(`Spotify sign-in was cancelled (${q.get('error')}).`);
+      if (!pending || q.get('state') !== pending.state) throw new UserError('Sign-in expired. Tap Connect Spotify again.');
+      await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT, code_verifier: pending.verifier });
+    } catch (e) { fail(e); }
+  }
+  const ready = Boolean(ls.get('ntl.auth')?.refresh);
+  $('setup').hidden = ready; $('game').hidden = !ready;
+  if (!ready) return;
+  drawClips();
+  loadDevices();
+}
+boot();
+}
+</script>
+</body>
+</html>
